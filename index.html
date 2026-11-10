@@ -15,7 +15,6 @@ Unauthorized redistribution prohibited.
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=DM+Mono:ital,wght@0,300;0,400;0,500;1,300&family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,300&display=swap" rel="stylesheet">
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <style>
   /* css variables */
   :root {
@@ -724,7 +723,7 @@ const MATERIALS = {
   nickel:       { category:'Metal',    hardness:5, flexibility:4, density:8, waterResistance:7, conductivity:7, insulation:2, transparency:1, durability:8, cost:5, texture:'Smooth',   flavor:'Hard, corrosion-resistant metal used in stainless steel alloys and rechargeable batteries.' },
   platinum:     { category:'Metal',    hardness:4, flexibility:5, density:10,waterResistance:10,conductivity:7, insulation:1, transparency:1, durability:9, cost:10,texture:'Smooth',   flavor:'The noble metal. Dense, precious, and virtually indestructible. The platinum standard.' },
   zinc:         { category:'Metal',    hardness:4, flexibility:3, density:7, waterResistance:7, conductivity:6, insulation:2, transparency:1, durability:6, cost:3, texture:'Smooth',   flavor:'Protective metal used to galvanize steel against rust. Essential trace mineral for life.' },
-  tungsten:     { category:'Metal',    hardness:9, flexibility:1, density:10,waterResistance:8, conductivity:6, insulation:1, transparency:1, durability:9, cost:7, texture:'Smooth',   flavor:'Densest practical metal and highest melting point of all elements — the filament inside every bulb.' },
+  tungsten:     { category:'Metal',    hardness:9, flexibility:1, density:10,waterResistance:8, conductivity:6, insulation:1, transparency:1, durability:9, cost:7, texture:'Smooth',   flavor:'Densest practical metal and highest melting point of any metal — the filament inside every old-school bulb.' },
   tin:          { category:'Metal',    hardness:2, flexibility:6, density:7, waterResistance:7, conductivity:6, insulation:2, transparency:1, durability:5, cost:4, texture:'Smooth',   flavor:'Soft white metal that coats steel cans. Makes a distinctive crying sound when bent.' },
   brass:        { category:'Metal',    hardness:4, flexibility:4, density:8, waterResistance:6, conductivity:8, insulation:2, transparency:1, durability:7, cost:5, texture:'Smooth',   flavor:'Copper-zinc alloy with a golden warmth. Musical instruments, plumbing, and decorative hardware.' },
   cobalt:       { category:'Metal',    hardness:6, flexibility:3, density:8, waterResistance:7, conductivity:5, insulation:2, transparency:1, durability:8, cost:7, texture:'Smooth',   flavor:'Hard magnetic metal essential for rechargeable batteries and jet engine superalloys.' },
@@ -827,7 +826,7 @@ let guesses    = [];
 let gameOver   = false;
 let hintsUsed  = [];        // property names already hinted
 let confirmedProps = {};    // { propName: value } — props confirmed correct by guesses or hints
-let radarChart = null;
+let radar      = null;      // what the radar is showing: { from, to, now, known, color, start }
 let acIndex    = -1;
 let acItems    = [];
 
@@ -840,10 +839,12 @@ function getStats() { return Object.assign(defaultStats(), loadStats()); }
 // small helpers
 function matNames() { return Object.keys(MATERIALS); }
 function randItem(arr) { return arr[Math.floor(Math.random()*arr.length)]; }
+let toastTimer;
 function toast(msg, type='', dur=2200) {
   const el = document.getElementById('toast');
   el.textContent = msg; el.className = 'show ' + type;
-  setTimeout(()=>{ el.className=''; }, dur);
+  clearTimeout(toastTimer); // otherwise an older toast's timer hides the new one early
+  toastTimer = setTimeout(()=>{ el.className=''; }, dur);
 }
 
 // init
@@ -864,11 +865,14 @@ function initGame() {
   document.getElementById('guess-btn').disabled = false;
   document.getElementById('hint-btn').disabled = false;
   document.getElementById('reveal-btn').disabled = false;
-  if (radarChart) { radarChart.destroy(); radarChart = null; }
+  radar = null;
+  const rc = document.getElementById('radarChart');
+  rc.getContext('2d').clearRect(0, 0, rc.width, rc.height);
 }
 
 // handling a guess
 function submitGuess(name) {
+  if (gameOver) return;
   name = name.toLowerCase().replace(/ /g,'_').trim();
   // Also try with spaces
   const nameSpaced = name.replace(/_/g,' ');
@@ -901,7 +905,12 @@ function submitGuess(name) {
   updateRadar(key, gMat, tMat);
   showFlavor(key, gMat);
 
-  if (isWin) { sfxCorrect(); setTimeout(()=>showWin(false), 600); }
+  if (isWin) {
+    // lock everything now so a second guess or Reveal can't sneak in before the win screen
+    gameOver = true;
+    ['guess-input','guess-btn','hint-btn','reveal-btn'].forEach(id => document.getElementById(id).disabled = true);
+    sfxCorrect(); setTimeout(()=>showWin(false), 600);
+  }
   else sfxGuess();
 }
 
@@ -942,78 +951,82 @@ function buildNumCell(prop, gVal, tVal, i) {
   return cell;
 }
 
-// radar chart setup
-// Shows last guess in accent color, confirmed correct values as green overlay
+// radar chart
+// Shows last guess in accent color, confirmed correct values as green dots.
+// drawn straight onto the canvas so the game doesn't need any outside script
+// (this used to be Chart.js off a CDN, and if that didn't load, guesses broke)
 function updateRadar(name, gMat, tMat) {
   const card = document.getElementById('radar-card');
   card.style.display = 'block';
   document.getElementById('radar-label').textContent = name.replace(/_/g,' ').toUpperCase();
 
-  const labels     = PROPERTIES.map(p => PROP_LABELS[p]);
-  const guessData  = PROPERTIES.map(p => gMat[p]);
-  // Build confirmed overlay: use confirmed value if known, else null → but Chart.js needs numbers, use 0 for unknowns
-  const knownData  = PROPERTIES.map(p => confirmedProps[p] !== undefined ? confirmedProps[p] : null);
-  const catColor   = CAT_COLORS[gMat.category] || '#7c6aff';
-
-  if (radarChart) {
-    radarChart.data.datasets[0].data = guessData;
-    radarChart.data.datasets[0].borderColor = catColor;
-    radarChart.data.datasets[0].backgroundColor = catColor + '22';
-    radarChart.data.datasets[0].label = name.replace(/_/g,' ');
-    radarChart.data.datasets[1].data = knownData.map(v => v ?? 0);
-    radarChart.data.datasets[1].pointBackgroundColor = knownData.map(v => v !== null ? '#3ecf8e' : 'transparent');
-    radarChart.data.datasets[1].pointBorderColor     = knownData.map(v => v !== null ? '#3ecf8e' : 'transparent');
-    radarChart.data.datasets[1].pointRadius          = knownData.map(v => v !== null ? 5 : 0);
-    radarChart.update('active');
-    return;
-  }
-
-  const ctx = document.getElementById('radarChart').getContext('2d');
-  radarChart = new Chart(ctx, {
-    type: 'radar',
-    data: {
-      labels,
-      datasets: [
-        {
-          label: name.replace(/_/g,' '),
-          data: guessData,
-          borderColor: catColor,
-          backgroundColor: catColor + '22',
-          borderWidth: 2,
-          pointBackgroundColor: catColor,
-          pointRadius: 3,
-          pointHoverRadius: 5,
-        },
-        {
-          // confirmed correct props overlay
-          label: 'Confirmed',
-          data: knownData.map(v => v ?? 0),
-          borderColor: 'transparent',
-          backgroundColor: 'transparent',
-          borderWidth: 0,
-          pointBackgroundColor: knownData.map(v => v !== null ? '#3ecf8e' : 'transparent'),
-          pointBorderColor:     knownData.map(v => v !== null ? '#3ecf8e' : 'transparent'),
-          pointRadius:          knownData.map(v => v !== null ? 5 : 0),
-          pointHoverRadius:     6,
-        }
-      ]
-    },
-    options: {
-      responsive: true,
-      animation: { duration: 500 },
-      scales: {
-        r: {
-          min: 0, max: 10,
-          ticks: { stepSize: 2, color: '#4e5368', font: { size: 8, family: 'DM Mono' }, backdropColor: 'transparent' },
-          grid: { color: '#252836' },
-          angleLines: { color: '#252836' },
-          pointLabels: { color: '#8c93a8', font: { size: 8.5, family: 'DM Mono' } }
-        }
-      },
-      plugins: { legend: { display: false } }
-    }
-  });
+  const guessData = PROPERTIES.map(p => gMat[p]);
+  const from = radar ? radar.now.slice() : guessData.map(() => 0);
+  radar = {
+    from, to: guessData, now: from.slice(),
+    known: PROPERTIES.map(p => confirmedProps[p] !== undefined ? confirmedProps[p] : null),
+    color: CAT_COLORS[gMat.category] || '#7c6aff',
+    start: performance.now(),
+  };
+  requestAnimationFrame(drawRadar);
 }
+
+function drawRadar(ts) {
+  if (!radar) return;
+  const canvas = document.getElementById('radarChart');
+  const size = canvas.parentElement.clientWidth || 280;
+  const dpr  = window.devicePixelRatio || 1;
+  if (canvas.width !== Math.round(size*dpr)) {
+    canvas.width = canvas.height = Math.round(size*dpr);
+    canvas.style.width = canvas.style.height = size + 'px';
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, size, size);
+
+  // ease the shape from the previous guess to this one over half a second
+  const k = Math.min(1, Math.max(0, (ts - radar.start) / 500));
+  const ease = 1 - Math.pow(1 - k, 3);
+  radar.now = radar.to.map((v, i) => radar.from[i] + (v - radar.from[i]) * ease);
+
+  const n = PROPERTIES.length, cx = size/2, cy = size/2, R = size/2 - 34;
+  const pt = (i, v) => {
+    const a = -Math.PI/2 + i * 2*Math.PI/n;
+    return [cx + Math.cos(a) * R * v/10, cy + Math.sin(a) * R * v/10];
+  };
+  const shape = vals => { ctx.beginPath(); vals.forEach((v, i) => { const [x, y] = pt(i, v); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.closePath(); };
+
+  // grid rings + spokes
+  ctx.strokeStyle = '#252836'; ctx.lineWidth = 1;
+  for (let v = 2; v <= 10; v += 2) { shape(PROPERTIES.map(() => v)); ctx.stroke(); }
+  for (let i = 0; i < n; i++) { ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(...pt(i, 10)); ctx.stroke(); }
+
+  // scale numbers up the first spoke
+  ctx.fillStyle = '#4e5368'; ctx.font = "8px 'DM Mono', monospace"; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (let v = 2; v <= 10; v += 2) ctx.fillText(v, cx, cy - R * v/10);
+
+  // property names around the outside
+  ctx.fillStyle = '#8c93a8'; ctx.font = "8.5px 'DM Mono', monospace";
+  PROPERTIES.forEach((p, i) => {
+    const a = -Math.PI/2 + i * 2*Math.PI/n, c = Math.cos(a);
+    ctx.textAlign = Math.abs(c) < 0.1 ? 'center' : c > 0 ? 'left' : 'right';
+    ctx.fillText(PROP_LABELS[p], cx + c * (R + 8), cy + Math.sin(a) * (R + 10));
+  });
+
+  // the guess
+  shape(radar.now);
+  ctx.fillStyle = radar.color + '22'; ctx.fill();
+  ctx.strokeStyle = radar.color; ctx.lineWidth = 2; ctx.lineJoin = 'round'; ctx.stroke();
+  ctx.fillStyle = radar.color;
+  radar.now.forEach((v, i) => { const [x, y] = pt(i, v); ctx.beginPath(); ctx.arc(x, y, 3, 0, 2*Math.PI); ctx.fill(); });
+
+  // confirmed values on top
+  ctx.fillStyle = '#3ecf8e';
+  radar.known.forEach((v, i) => { if (v === null) return; const [x, y] = pt(i, v); ctx.beginPath(); ctx.arc(x, y, 5, 0, 2*Math.PI); ctx.fill(); });
+
+  if (k < 1) requestAnimationFrame(drawRadar);
+}
+window.addEventListener('resize', () => { if (radar) requestAnimationFrame(drawRadar); });
 
 // flavor text
 function showFlavor(name, mat) {
@@ -1045,7 +1058,7 @@ function useHint() {
   toast(`Hint: ${label} = ${val}`, 'hint', 3000);
 
   // Update radar if it's visible
-  if (radarChart && guesses.length > 0) {
+  if (radar && guesses.length > 0) {
     const lastGuess = guesses[guesses.length - 1];
     updateRadar(lastGuess, MATERIALS[lastGuess], tMat);
   }
@@ -1060,7 +1073,7 @@ function revealAnswer() {
   // Mark all props as confirmed for radar
   PROPERTIES.forEach(p => confirmedProps[p] = tMat[p]);
   confirmedProps['category'] = tMat.category;
-  if (radarChart && guesses.length > 0) updateRadar(guesses[guesses.length-1], MATERIALS[guesses[guesses.length-1]], tMat);
+  if (radar && guesses.length > 0) updateRadar(guesses[guesses.length-1], MATERIALS[guesses[guesses.length-1]], tMat);
 
   toast(`The answer was: ${target.replace(/_/g,' ')}`, '', 4000);
   gameOver = true;
